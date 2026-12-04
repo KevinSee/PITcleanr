@@ -38,26 +38,36 @@ queryFlowlines = function(sites_sf = NULL,
   }
 
   # find most downstream site
+  # sites_comid <-
+  #   sites_sf |>
+  #   dplyr::rowwise() |>
+  #   dplyr::mutate(comid = hydrogeofetch::discover_nhdplus_id(geometry)) |>
+  #   dplyr::ungroup()
+
+  safe_comid <-
+    purrr::safely(hydrogeofetch::discover_nhdplus_id)
+
   sites_comid <-
     sites_sf |>
     dplyr::rowwise() |>
-    dplyr::mutate(comid = hydrogeofetch::discover_nhdplus_id(geometry)) |>
-    dplyr::ungroup()
+    dplyr::mutate(comid_tmp = list(safe_comid(point = geometry))) |>
+    dplyr::ungroup() |>
+    dplyr::mutate(comid = map_dbl(comid_tmp, "result"))
 
   sites_comid <-
     sites_comid |>
     dplyr::left_join(
       hydrogeofetch::get_nhdplus(comid = sites_comid$comid,
-                                 skip_geometry = T) |>
-        dplyr::select(comid,
-                      gnis_name,
-                      ftype,
-                      streamorde,
-                      totdasqkm,
-                      minelevraw,
-                      maxelevsmo,
-                      minelevsmo,
-                      uphydroseq),
+                                 properties = c("comid",
+                                                "gnis_name",
+                                                "ftype",
+                                                "streamorde",
+                                                "totdasqkm",
+                                                "minelevraw",
+                                                "maxelevsmo",
+                                                "minelevsmo",
+                                                "uphydroseq"),
+                                 skip_geometry = T),
       by = join_by(comid)
     )
 
@@ -122,7 +132,7 @@ queryFlowlines = function(sites_sf = NULL,
         hydrogeofetch::get_nldi_basin(list(featureSource = "comid",
                                            featureID = max_upstream_comid[i])) |>
         nngeo::st_remove_holes() |>
-        sf::st_transform()
+        sf::st_transform(set_crs)
     }
 
     if(length(upstrm_basin_list) == 1) {
@@ -144,10 +154,13 @@ queryFlowlines = function(sites_sf = NULL,
                         upstrm_basin |>
                           st_buffer(100))
 
+    if(!as.logical(st_covered_by(upstrm_basin, root_basin, sparse = FALSE))) {
+
     root_basin <-
       root_basin |>
       sf::st_difference(upstrm_basin |>
                           st_buffer(100))
+    }
 
   } else {
     basin <- full_basin
@@ -192,7 +205,7 @@ queryFlowlines = function(sites_sf = NULL,
     max_dist <-
       dwnstrm_sites_comid |>
       sf::st_drop_geometry() |>
-      dplyr::slice_maxmutate(rkm_total = purrr::map_dbl(rkm,
+      dplyr::mutate(rkm_total = purrr::map_dbl(rkm,
                                                         .f = function(x) {
                                                           stringr::str_split(x, "\\.") |>
                                                             map(.f = as.numeric) |>
